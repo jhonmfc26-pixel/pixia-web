@@ -43,6 +43,11 @@ const TRACK_H = 16   // alto del área de arrastre (hit-area) de la scrollbar �
 export default function PageThumbnailStrip({ items, currentIndex, onSelect, bottomBarHeight }: PageThumbnailStripProps) {
   const [isDesktop, setIsDesktop] = useState(true)
   const [open, setOpen] = useState(false)
+  // Las miniaturas se dibujan recién la primera vez que se abre la tira.
+  // Cerrada, la tira queda justo debajo de la pantalla y el navegador
+  // descargaba TODAS sus fotos al abrir el visor (loading="lazy" las
+  // consideraba cercanas), aunque nadie las viera (2026-12-02).
+  const [everOpened, setEverOpened] = useState(false)
   const [barDragging, setBarDragging] = useState(false)
 
   useEffect(() => {
@@ -163,7 +168,7 @@ export default function PageThumbnailStrip({ items, currentIndex, onSelect, bott
       {/* Botón que abre y cierra la tira (celular y computador) */}
       {(
         <button
-          onClick={() => setOpen(v => !v)}
+          onClick={() => { setOpen(v => !v); setEverOpened(true) }}
           aria-label={open ? 'Cerrar miniaturas' : 'Ver todas las páginas'}
           aria-expanded={open}
           title={open ? 'Cerrar miniaturas' : 'Ver todas las páginas'}
@@ -265,7 +270,7 @@ export default function PageThumbnailStrip({ items, currentIndex, onSelect, bott
                       transition: 'opacity 0.15s, box-shadow 0.15s',
                       background: '#F9F6F1',
                     }}>
-                      {item.render}
+                      {everOpened && item.render}
                     </div>
                     <span style={{
                       fontSize: '10px', lineHeight: 1,
