@@ -379,10 +379,16 @@ export function buildPqrResponseEmail(d: PqrEmailData) {
   return { subject: `Respuesta a tu solicitud ${d.radicado}`, html, text }
 }
 
-async function sendRaw(to: string | string[], m: { subject: string; html: string; text: string }, replyTo?: string) {
+async function sendRaw(
+  to: string | string[], m: { subject: string; html: string; text: string }, replyTo?: string,
+  opts: { idempotencyKey?: string } = {},
+) {
   const from = emailFrom()
   try {
-    const result = await resend.emails.send({ from, to, subject: m.subject, html: m.html, text: m.text, replyTo })
+    const result = await resend.emails.send(
+      { from, to, subject: m.subject, html: m.html, text: m.text, replyTo },
+      opts.idempotencyKey ? { idempotencyKey: opts.idempotencyKey } : undefined,
+    )
     if (result.error) { console.error('[email] Resend error (pqr):', result.error); return { ok: false, error: explainEmailError(result.error.message) } }
     return { ok: true as const }
   } catch (err: unknown) {
@@ -392,15 +398,22 @@ async function sendRaw(to: string | string[], m: { subject: string; html: string
   }
 }
 
-/** Aviso interno al equipo (ALERT_EMAIL o, si falta, ADMIN_EMAILS). Nunca lanza. */
-export async function sendTeamAlert(subject: string, lines: string[]) {
+/**
+ * Aviso interno al equipo (ALERT_EMAIL o, si falta, ADMIN_EMAILS). Nunca lanza.
+ *
+ * `dedupeKey`: el mismo aviso no se repite en 24 horas (clave de idempotencia
+ * de Resend, que vale para todas las instancias del servidor). Sirve para
+ * avisos que se pueden disparar muchas veces por el mismo problema: los
+ * reintentos de Wompi, la página de confirmación y el barrido cada 5 minutos.
+ */
+export async function sendTeamAlert(subject: string, lines: string[], opts: { dedupeKey?: string } = {}) {
   const team = (process.env.ALERT_EMAIL || process.env.ADMIN_EMAILS || '').split(',').map(s => s.trim()).filter(Boolean)
   if (team.length === 0) { console.error('[email] Alerta sin destinatario (falta ALERT_EMAIL):', subject); return { ok: false as const, error: 'sin destinatario' } }
   return sendRaw(team, {
     subject: `[Pixia] ${subject}`,
     html: lines.map(l => `<p>${esc(l)}</p>`).join(''),
     text: lines.join('\n\n'),
-  })
+  }, undefined, opts.dedupeKey ? { idempotencyKey: `pixia-alerta/${opts.dedupeKey}`.slice(0, 256) } : {})
 }
 
 /** Constancia al cliente + aviso interno al equipo. Nunca lanza. */
