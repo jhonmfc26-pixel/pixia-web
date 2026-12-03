@@ -9,6 +9,11 @@
   // Sin direcciones públicas *.workers.dev ni de vista previa: el sitio solo
   // se sirve por sus dominios (pixiaa.com, nuevo.pixiaa.com), que es donde
   // aplica Cloudflare Access. Una dirección *.workers.dev lo saltaría.
+  // Las variables de texto (ADMIN_EMAILS, EMAIL_FROM, R2_BUCKET…) se
+  // configuran en el panel de Cloudflare, no aquí. Sin esto, cada despliegue
+  // las borraría (wrangler deja solo las que estén en este archivo). Los
+  // secretos no se ven afectados.
+  "keep_vars": true,
   "workers_dev": false,
   "preview_urls": false,
   "assets": {
