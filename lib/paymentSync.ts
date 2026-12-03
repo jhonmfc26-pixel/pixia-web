@@ -51,8 +51,22 @@ export async function applyVerifiedTransaction(verified: WompiTransactionStatus)
     .eq('reference', verified.reference)
     .single()
 
-  if (findError || !existingOrder) {
-    console.error('[pago] Orden no encontrada:', verified.reference, findError)
+  // La base de datos no respondió (no es que falte el pedido): que Wompi
+  // reintente. Antes se contestaba 200 y el aviso se perdía (lo salvaba solo
+  // el barrido).
+  if (findError && findError.code !== 'PGRST116') {
+    console.error('[pago] No se pudo leer la orden:', verified.reference, findError.message)
+    return reply({ error: 'No se pudo leer la orden' }, { status: 503 })
+  }
+  if (!existingOrder) {
+    console.error('[pago] Orden no encontrada:', verified.reference)
+    // Plata recibida sin pedido: nadie lo vería en el admin.
+    if (verified.status === 'APPROVED') {
+      await sendTeamAlert(`Pago aprobado sin pedido · ${verified.reference}`, [
+        `Wompi aprobó la transacción ${verified.id} por ${copOf(verified.amount_in_cents)} con la referencia ${verified.reference}, pero no hay ningún pedido con esa referencia.`,
+        'Búscala en el panel de Wompi: si es de un cliente, hay que devolver el pago o crear el pedido a mano.',
+      ], { dedupeKey: `sin-pedido/${verified.id}` })
+    }
     // 200 para evitar reintentos infinitos de Wompi
     return reply({ received: true, warning: 'Orden no encontrada' }, { status: 200 })
   }
@@ -64,6 +78,14 @@ export async function applyVerifiedTransaction(verified: WompiTransactionStatus)
       payload: verified.amount_in_cents,
       expected: expectedCents,
     })
+    // El pedido no se aprueba (bien), pero si Wompi cobró, el cliente pagó
+    // otra suma y su pedido queda pendiente para siempre.
+    if (verified.status === 'APPROVED') {
+      await sendTeamAlert(`Pago con monto distinto · ${verified.reference}`, [
+        `Wompi aprobó ${copOf(verified.amount_in_cents)} para el pedido ${verified.reference}, que vale ${copOf(expectedCents)}. El pedido NO se aprobó.`,
+        `Transacción ${verified.id}. Revisa en Wompi y en /admin: devuelve el pago o ajusta el pedido a mano.`,
+      ], { dedupeKey: `monto/${verified.id}` })
+    }
     return reply({ error: 'Monto mismatch' }, { status: 400 })
   }
 
@@ -136,6 +158,10 @@ export async function applyVerifiedTransaction(verified: WompiTransactionStatus)
   if (newStatus === 'approved') {
     if (!existingOrder.book_id) {
       console.error('[pago] Orden aprobada SIN book_id — no se puede generar PDF:', verified.reference)
+      await sendTeamAlert(`Pedido pagado sin álbum · ${verified.reference}`, [
+        `El pedido ${verified.reference} quedó pagado pero no tiene álbum asociado: no se puede generar el PDF.`,
+        'Revisa el pedido en /admin y contacta al cliente.',
+      ], { dedupeKey: `sin-album/${verified.reference}` })
     } else {
       prepareFailed = !(await prepareForPrint(existingOrder.book_id, verified.reference, { firstTime: true }))
     }
@@ -312,4 +338,9 @@ async function freezeBlueprint(bookId: string, reference: string): Promise<boole
     console.error('[pago] No se pudo congelar el álbum', bookId, '-', err)
     return false
   }
+}
+
+/** Centavos de Wompi → «$123.456». */
+function copOf(cents: number): string {
+  return `$${Math.round(cents / 100).toLocaleString('es-CO')}`
 }

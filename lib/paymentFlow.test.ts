@@ -27,6 +27,11 @@ const wompi = new Map<string, Row>()
 let wompiCalls = 0
 let wompiDown = false
 const emails: { to: string[]; subject: string }[] = []
+/**
+ * Claves de idempotencia que Resend ya vio: la misma clave no manda otro
+ * correo, y con otro contenido Resend la rechaza (409), como el real.
+ */
+const resendKeys = new Map<string, string>()
 const tokens: Record<string, string> = { 'token-ana': 'user-ana', 'token-beto': 'user-beto' }
 /** Fallas inyectadas: `${METHOD} ${tabla}` → cuántas veces falla. */
 const failures = new Map<string, number>()
@@ -77,7 +82,14 @@ async function fakeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<
     return tx ? json({ data: tx }) : json({ error: 'not found' }, 404)
   }
   if (url.host === 'api.resend.com') {
-    const body = await req.json() as { to: string | string[]; subject: string }
+    const raw = await req.text()
+    const body = JSON.parse(raw) as { to: string | string[]; subject: string }
+    const key = req.headers.get('idempotency-key')
+    if (key && resendKeys.has(key)) {
+      return resendKeys.get(key) === raw ? json({ id: 'repetido' })
+        : json({ name: 'invalid_idempotent_request', message: 'Same idempotency key used with a different request payload.' }, 409)
+    }
+    if (key) resendKeys.set(key, raw)
     emails.push({ to: [body.to].flat(), subject: body.subject })
     return json({ id: `email-${emails.length}` })
   }
@@ -212,14 +224,20 @@ async function webhook(reference: string, status: string, txId = `tx-${++txCount
   const order = db.orders.find(o => o.reference === reference)!
   const transaction = { id: txId, reference, status, amount_in_cents: amountInCents ?? Number(order.total_cop) * 100, payment_method_type: 'CARD' }
   wompi.set(txId, transaction)
+  const res = await signedWebhook(transaction)
+  return { status: res.status, body: await res.json() as Row, txId }
+}
+
+/** Aviso de Wompi con firma válida para una transacción cualquiera. */
+async function signedWebhook(transaction: { id: string; reference: string; status: string; amount_in_cents: number }) {
   const timestamp = 1_800_000_000
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${txId}${status}${transaction.amount_in_cents}${timestamp}events-secret`))
+  const { id, status, amount_in_cents } = transaction
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${id}${status}${amount_in_cents}${timestamp}events-secret`))
   const checksum = Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('')
-  const res = await wompiWebhook(post('/api/orders/webhook', {
+  return wompiWebhook(post('/api/orders/webhook', {
     event: 'transaction.updated', data: { transaction }, timestamp,
     signature: { checksum, properties: ['transaction.id', 'transaction.status', 'transaction.amount_in_cents'] },
   }))
-  return { status: res.status, body: await res.json() as Row, txId }
 }
 
 const blueprint = () => db.blueprints.find(b => b.id === BOOK)!
@@ -229,6 +247,7 @@ const mailsTo = (to: string) => emails.filter(e => e.to.includes(to))
 beforeEach(() => {
   for (const t of ['blueprints', 'orders', 'pdf_generation_jobs']) db[t] = []
   emails.length = 0
+  resendKeys.clear()
   wompi.clear()
   wompiCalls = 0
   wompiDown = false
@@ -558,4 +577,96 @@ test('A1 · monto distinto en Wompi: no se aprueba', async () => {
 test('A1 · referencia mal formada o inexistente', async () => {
   assert.equal((await verify('nada')).status, 400)
   assert.equal((await verify('PIXIA-ABCD1234-1700000000000')).status, 404)
+})
+
+// ── Avisos al equipo: lo que antes solo quedaba en los logs ─────────────────
+
+const teamMails = (re: RegExp) => mailsTo('equipo@pixiaa.com').filter(e => re.test(e.subject))
+
+test('alerta · Wompi cobró otro monto: se avisa una sola vez aunque llegue por todos lados', async () => {
+  const { body } = await create(album(30))
+  const ref = String(body.reference)
+  await webhook(ref, 'APPROVED', 'tx-barato', 100_00)
+  await webhook(ref, 'APPROVED', 'tx-barato', 100_00) // reintento de Wompi
+  await verify(ref, 'tx-barato')                       // página de confirmación
+  assert.equal(db.orders[0].payment_status, 'pending')
+  assert.equal(teamMails(/monto distinto/).length, 1)
+  assert.equal(mailsTo('ana@test.co').length, 0)
+  // Un rechazo con monto distinto no es plata cobrada: no se avisa.
+  await webhook(ref, 'DECLINED', 'tx-rechazado', 100_00)
+  assert.equal(teamMails(/monto distinto/).length, 1)
+})
+
+test('alerta · pago aprobado de una referencia sin pedido', async () => {
+  const tx = { id: 'tx-huerfano', reference: 'PIXIA-ZZZZ9999-1700000000000', status: 'APPROVED', amount_in_cents: 250_000_00, payment_method_type: 'CARD' }
+  wompi.set(tx.id, tx)
+  assert.equal((await signedWebhook(tx)).status, 200)
+  assert.equal((await signedWebhook(tx)).status, 200)
+  const mails = teamMails(/sin pedido/)
+  assert.equal(mails.length, 1)
+  assert.match(mails[0].subject, /PIXIA-ZZZZ9999/)
+  // Sin cobro (rechazado) no hay nada que devolver.
+  const declined = { ...tx, id: 'tx-huerfano-2', status: 'DECLINED' }
+  wompi.set(declined.id, declined)
+  await signedWebhook(declined)
+  assert.equal(teamMails(/sin pedido/).length, 1)
+})
+
+test('alerta · si la base de datos no responde, Wompi reintenta (no se pierde el aviso)', async () => {
+  const { body } = await create(album(30))
+  failures.set('GET orders', 1)
+  const first = await webhook(String(body.reference), 'APPROVED', 'tx-ok')
+  assert.equal(first.status, 503)
+  assert.equal(teamMails(/sin pedido/).length, 0)
+  const retry = await webhook(String(body.reference), 'APPROVED', 'tx-ok')
+  assert.equal(retry.status, 200)
+  assert.equal(db.orders[0].payment_status, 'approved')
+})
+
+test('alerta · pedido pagado sin álbum', async () => {
+  const { body } = await create(album(30))
+  db.orders[0].book_id = null
+  await webhook(String(body.reference), 'APPROVED', 'tx-1')
+  await webhook(String(body.reference), 'APPROVED', 'tx-1')
+  assert.equal(db.orders[0].payment_status, 'approved')
+  assert.equal(teamMails(/sin álbum/).length, 1)
+})
+
+test('alerta · avisos con firma inválida: como mucho un correo por hora', async () => {
+  const { body } = await create(album(30))
+  for (let i = 0; i < 3; i++) {
+    const res = await wompiWebhook(post('/api/orders/webhook', {
+      event: 'transaction.updated', timestamp: 1, data: { transaction: { id: `x${i}`, reference: body.reference, status: 'APPROVED', amount_in_cents: 1 } },
+      signature: { checksum: 'falso', properties: ['transaction.id'] },
+    }))
+    assert.equal(res.status, 401)
+  }
+  assert.equal(teamMails(/firma inválida/).length, 1)
+})
+
+test('alerta · Wompi no responde al verificar el aviso', async () => {
+  const { body } = await create(album(30))
+  wompiDown = true
+  assert.equal((await webhook(String(body.reference), 'APPROVED', 'tx-1')).status, 502)
+  assert.equal((await webhook(String(body.reference), 'APPROVED', 'tx-1')).status, 502)
+  assert.equal((await webhook(String(body.reference), 'APPROVED', 'tx-2')).status, 502) // otra transacción, misma hora
+  assert.equal(teamMails(/No se pudo consultar/).length, 1)
+  assert.equal(db.orders[0].payment_status, 'pending')
+})
+
+test('alerta · aviso firmado con la referencia de otro pedido', async () => {
+  const { body } = await create(album(30))
+  wompi.set('tx-otro', { id: 'tx-otro', reference: 'PIXIA-OTRO0000-1700000000000', status: 'APPROVED', amount_in_cents: 1, payment_method_type: 'CARD' })
+  const res = await signedWebhook({ id: 'tx-otro', reference: String(body.reference), status: 'APPROVED', amount_in_cents: 1 })
+  assert.equal(res.status, 400)
+  assert.equal(teamMails(/referencia cambiada/).length, 1)
+  assert.equal(db.orders[0].payment_status, 'pending')
+})
+
+test('los flujos normales no mandan alertas al equipo', async () => {
+  const { body } = await create(album(30))
+  await webhook(String(body.reference), 'PENDING', 'tx-1')
+  await webhook(String(body.reference), 'APPROVED', 'tx-1')
+  await webhook(String(body.reference), 'APPROVED', 'tx-1')
+  assert.equal(mailsTo('equipo@pixiaa.com').length, 0)
 })
