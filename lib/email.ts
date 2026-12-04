@@ -2,7 +2,15 @@ import { Resend } from 'resend'
 import { emailFrom } from './emailFrom'
 import { COMMERCIAL } from '@/lib/legal'
 
-const resend = new Resend(process.env.RESEND_API_KEY)
+// Se crea al primer correo, no al cargar el módulo: al compilar todavía no
+// existe RESEND_API_KEY (es un secreto del Worker, solo está en ejecución).
+let resendClient: Resend | null = null
+const resend = {
+  get emails() {
+    resendClient ??= new Resend(process.env.RESEND_API_KEY)
+    return resendClient.emails
+  },
+}
 
 interface OrderConfirmationData {
   reference: string
@@ -23,7 +31,7 @@ interface OrderConfirmationData {
  */
 export function explainEmailError(msg: string): string {
   if (/verify a domain|testing emails|own email address/i.test(msg)) {
-    return 'Resend está en modo de prueba y solo envía a tu propio correo. Hay que verificar el dominio pixiaa.com en Resend y poner EMAIL_FROM (por ejemplo "Pixia <hola@pixiaa.com>") en las variables de Cloudflare Pages.'
+    return 'Resend está en modo de prueba y solo envía a tu propio correo. Hay que verificar el dominio pixiaa.com en Resend y poner EMAIL_FROM (por ejemplo "Pixia <hola@pixiaa.com>") en las variables del Worker de Cloudflare.'
   }
   return msg
 }
