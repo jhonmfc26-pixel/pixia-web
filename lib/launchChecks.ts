@@ -8,6 +8,7 @@
 import { LEGAL_ENTITY, isPlaceholder } from '@/lib/legal'
 import { RESEND_TEST_FROM } from '@/lib/emailFrom'
 import { wompiSetup } from '@/lib/wompiConfig'
+import { serverEnv } from '@/lib/serverEnv'
 
 type Env = Record<string, string | undefined>
 
@@ -25,7 +26,7 @@ const missing = (env: Env, names: string[]) => names.filter(n => !has(env, n))
 
 const LEGAL_LABEL: Record<string, string> = { legalName: 'nombre o razón social', taxId: 'NIT o cédula', address: 'dirección', phone: 'teléfono' }
 
-export function launchChecks(env: Env = process.env, legal: Record<string, string> = LEGAL_ENTITY): LaunchCheck[] {
+export function launchChecks(env: Env = serverEnv(), legal: Record<string, string> = LEGAL_ENTITY): LaunchCheck[] {
   const checks: LaunchCheck[] = []
   const add = (group: LaunchCheck['group'], label: string, status: CheckStatus, detail: string) => checks.push({ group, label, status, detail })
 
