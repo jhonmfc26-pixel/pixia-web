@@ -3,7 +3,6 @@ import { sendTeamAlert } from '@/lib/email'
 import { validateWebhookSignature, fetchTransactionStatus } from '@/lib/wompi'
 import { applyVerifiedTransaction } from '@/lib/paymentSync'
 
-export const runtime = 'edge'
 
 export async function POST(req: NextRequest) {
   let payload: {

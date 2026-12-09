@@ -65,5 +65,10 @@ jobs:
         working-directory: services/pdf-render-container
         run: npm run build
 
-      - name: Compilación de la web
-        run: pnpm exec next build
+      - name: Compilación de la web (Worker de Cloudflare con OpenNext)
+        # Como en Cloudflare: al compilar solo existen las variables públicas;
+        # los secretos del Worker llegan recién al atender peticiones.
+        env:
+          RESEND_API_KEY: ''
+          SUPABASE_SERVICE_ROLE_KEY: ''
+        run: pnpm exec opennextjs-cloudflare build

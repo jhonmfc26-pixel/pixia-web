@@ -3,6 +3,8 @@
  * qué API se consulta. Nunca devuelve el valor de una llave: solo si está y de
  * qué ambiente es (lo dice su prefijo).
  */
+import { serverEnv } from '@/lib/serverEnv'
+
 type Env = Record<string, string | undefined>
 
 export const WOMPI_SANDBOX_URL = 'https://sandbox.wompi.co/v1'
@@ -44,7 +46,7 @@ export interface WompiSetup {
   problems: string[]
 }
 
-export function wompiSetup(env: Env = process.env): WompiSetup {
+export function wompiSetup(env: Env = serverEnv()): WompiSetup {
   const found = WOMPI_KEYS.map(k => ({ k, is: keyEnv(env[k.env], k) }))
   const problems: string[] = []
   for (const { k, is } of found) {
