@@ -3,7 +3,8 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "pixia",
-  "main": ".open-next/worker.js",
+  // La web (OpenNext) más la revisión programada del generador de PDF.
+  "main": "cloudflare/worker.mjs",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   // Sin direcciones públicas *.workers.dev ni de vista previa: el sitio solo
@@ -34,6 +35,8 @@
   // lado de la base ahorra un viaje Colombia–Brasil por consulta. Los archivos
   // estáticos se siguen sirviendo desde el punto más cercano al cliente.
   "placement": { "region": "aws:sa-east-1" },
+  // Revisión del generador de PDF cada 15 minutos (lib/pdfWatch.ts).
+  "triggers": { "crons": ["*/15 * * * *"] },
   // Registros del Worker en el panel de Cloudflare (Workers → pixia → Logs).
   "observability": { "enabled": true }
 }
